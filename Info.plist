@@ -1,0 +1,721 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Privacy - Photo Library Additions Usage Description
+
+Privacy - Photo Library Additions Usage Description
+
+</key>
+	<string></string>
+	<key>import SwiftUI
+import AVFoundation
+
+struct CreateView: View {
+    @Environment(\.dismiss) var dismiss
+    @State private var selectedImage: UIImage? = nil
+    @State private var showConfirmation = false
+
+    var body: some View {
+        ZStack {}
+            .fullScreenCover(isPresented: .constant(true)) {
+                CustomCameraView(
+                    selectedImage: $selectedImage,
+                    onDismiss: { dismiss() }
+                )
+            }
+            .fullScreenCover(isPresented: $showConfirmation) {
+                if let img = selectedImage {
+                    PhotoConfirmView(image: img, onCancel: {
+                        showConfirmation = false
+                        selectedImage = nil
+                    })
+                }
+            }
+            .onChange(of: selectedImage) { _, img in
+                if img != nil { showConfirmation = true }
+            }
+    }
+}
+
+struct CustomCameraView: View {
+    @Binding var selectedImage: UIImage?
+    var onDismiss: () -&gt; Void
+    
+    @StateObject private var camera = CameraModel()
+    @State private var showGallery = false
+    @State private var lastPhoto: UIImage? = nil
+
+    var body: some View {
+        ZStack {
+            // Kamera önizleme
+            CameraPreview(camera: camera)
+                .ignoresSafeArea()
+
+            VStack {
+                // Üst: X butonu
+                HStack {
+                    Button {
+                        onDismiss()
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.black.opacity(0.5))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: "xmark")
+                                .foregroundColor(.white)
+                                .font(.system(size: 18, weight: .semibold))
+                        }
+                    }
+                    .padding(.leading, 20)
+                    .padding(.top, 10)
+                    
+                    Spacer()
+                }
+
+                Spacer()
+
+                // Alt: Galeri + Deklanşör
+                HStack(alignment: .center, spacing: 0) {
+                    // Sol: Galeri önizleme
+                    Button {
+                        showGallery = true
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Color.white.opacity(0.2))
+                                .frame(width: 70, height: 70)
+                            if let last = lastPhoto {
+                                Image(uiImage: last)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 70, height: 70)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            } else {
+                                Image(systemName: "photo")
+                                    .foregroundColor(.white)
+                                    .font(.system(size: 28))
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.white.opacity(0.6), lineWidth: 2)
+                        )
+                    }
+                    .padding(.leading, 30)
+
+                    Spacer()
+
+                    // Orta: Deklanşör
+                    Button {
+                        camera.takePhoto { img in
+                            selectedImage = img
+                        }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 80, height: 80)
+                            Circle()
+                                .stroke(Color.white, lineWidth: 4)
+                                .frame(width: 92, height: 92)
+                        }
+                    }
+
+                    Spacer()
+                    
+                    // Sağ: Boş (denge için)
+                    Color.clear.frame(width: 70, height: 70)
+                        .padding(.trailing, 30)
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .onAppear {
+            camera.start()
+            loadLastPhoto()
+        }
+        .onDisappear {
+            camera.stop()
+        }
+        .sheet(isPresented: $showGallery) {
+            ImagePickerView(image: $selectedImage, sourceType: .photoLibrary)
+                .ignoresSafeArea()
+        }
+    }
+    
+    func loadLastPhoto() {
+        let fetchOptions = PHFetchOptions()
+        fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        fetchOptions.fetchLimit = 1
+        let result = PHAsset.fetchAssets(with: .image, options: fetchOptions)
+        if let asset = result.firstObject {
+            let manager = PHImageManager.default()
+            let size = CGSize(width: 200, height: 200)
+            manager.requestImage(for: asset, targetSize: size, contentMode: .aspectFill, options: nil) { img, _ in
+                lastPhoto = img
+            }
+        }
+    }
+}
+
+// MARK: - Camera Model
+class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+    var session = AVCaptureSession()
+    var output = AVCapturePhotoOutput()
+    var preview: AVCaptureVideoPreviewLayer?
+    private var photoCompletion: ((UIImage?) -&gt; Void)?
+
+    func start() {
+        DispatchQueue.global(qos: .background).async {
+            self.session.beginConfiguration()
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+                  let input = try? AVCaptureDeviceInput(device: device) else { return }
+            if self.session.canAddInput(input) { self.session.addInput(input) }
+            if self.session.canAddOutput(self.output) { self.session.addOutput(self.output) }
+            self.session.commitConfiguration()
+            self.session.startRunning()
+        }
+    }
+
+    func stop() {
+        session.stopRunning()
+    }
+
+    func takePhoto(completion: @escaping (UIImage?) -&gt; Void) {
+        photoCompletion = completion
+        let settings = AVCapturePhotoSettings()
+        output.capturePhoto(with: settings, delegate: self)
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        guard let data = photo.fileDataRepresentation(),
+              let img = UIImage(data: data) else {
+            photoCompletion?(nil)
+            return
+        }
+        photoCompletion?(img)
+    }
+}
+
+// MARK: - Camera Preview
+struct CameraPreview: UIViewRepresentable {
+    @ObservedObject var camera: CameraModel
+
+    func makeUIView(context: Context) -&gt; UIView {
+        let view = UIView(frame: UIScreen.main.bounds)
+        let preview = AVCaptureVideoPreviewLayer(session: camera.session)
+        preview.frame = view.frame
+        preview.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(preview)
+        camera.preview = preview
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+// MARK: - Image Picker (Galeri)
+struct ImagePickerView: UIViewControllerRepresentable {
+    @Binding var image: UIImage?
+    var sourceType: UIImagePickerController.SourceType
+    @Environment(\.dismiss) var dismiss
+
+    func makeUIViewController(context: Context) -&gt; UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = sourceType
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -&gt; Coordinator { Coordinator(self) }
+
+    class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: ImagePickerView
+        init(_ parent: ImagePickerView) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage { parent.image = img }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+    }
+import SwiftUI
+import AVFoundation
+
+struct CreateView: View {
+    @Environment(\.dismiss) var dismiss
+    @State private var selectedImage: UIImage? = nil
+    @State private var showConfirmation = false
+
+    var body: some View {
+        ZStack {}
+            .fullScreenCover(isPresented: .constant(true)) {
+                CustomCameraView(
+                    selectedImage: $selectedImage,
+                    onDismiss: { dismiss() }
+                )
+            }
+            .fullScreenCover(isPresented: $showConfirmation) {
+                if let img = selectedImage {
+                    PhotoConfirmView(image: img, onCancel: {
+                        showConfirmation = false
+                        selectedImage = nil
+                    })
+                }
+            }
+            .onChange(of: selectedImage) { _, img in
+                if img != nil { showConfirmation = true }
+            }
+    }
+}
+
+struct CustomCameraView: View {
+    @Binding var selectedImage: UIImage?
+    var onDismiss: () -&gt; Void
+    
+    @StateObject private var camera = CameraModel()
+    @State private var showGallery = false
+    @State private var lastPhoto: UIImage? = nil
+
+    var body: some View {
+        ZStack {
+            // Kamera önizleme
+            CameraPreview(camera: camera)
+                .ignoresSafeArea()
+
+            VStack {
+                // Üst: X butonu
+                HStack {
+                    Button {
+                        onDismiss()
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.black.opacity(0.5))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: "xmark")
+                                .foregroundColor(.white)
+                                .font(.system(size: 18, weight: .semibold))
+                        }
+                    }
+                    .padding(.leading, 20)
+                    .padding(.top, 10)
+                    
+                    Spacer()
+                }
+
+                Spacer()
+
+                // Alt: Galeri + Deklanşör
+                HStack(alignment: .center, spacing: 0) {
+                    // Sol: Galeri önizleme
+                    Button {
+                        showGallery = true
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Color.white.opacity(0.2))
+                                .frame(width: 70, height: 70)
+                            if let last = lastPhoto {
+                                Image(uiImage: last)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 70, height: 70)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            } else {
+                                Image(systemName: "photo")
+                                    .foregroundColor(.white)
+                                    .font(.system(size: 28))
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.white.opacity(0.6), lineWidth: 2)
+                        )
+                    }
+                    .padding(.leading, 30)
+
+                    Spacer()
+
+                    // Orta: Deklanşör
+                    Button {
+                        camera.takePhoto { img in
+                            selectedImage = img
+                        }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 80, height: 80)
+                            Circle()
+                                .stroke(Color.white, lineWidth: 4)
+                                .frame(width: 92, height: 92)
+                        }
+                    }
+
+                    Spacer()
+                    
+                    // Sağ: Boş (denge için)
+                    Color.clear.frame(width: 70, height: 70)
+                        .padding(.trailing, 30)
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .onAppear {
+            camera.start()
+            loadLastPhoto()
+        }
+        .onDisappear {
+            camera.stop()
+        }
+        .sheet(isPresented: $showGallery) {
+            ImagePickerView(image: $selectedImage, sourceType: .photoLibrary)
+                .ignoresSafeArea()
+        }
+    }
+    
+    func loadLastPhoto() {
+        let fetchOptions = PHFetchOptions()
+        fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        fetchOptions.fetchLimit = 1
+        let result = PHAsset.fetchAssets(with: .image, options: fetchOptions)
+        if let asset = result.firstObject {
+            let manager = PHImageManager.default()
+            let size = CGSize(width: 200, height: 200)
+            manager.requestImage(for: asset, targetSize: size, contentMode: .aspectFill, options: nil) { img, _ in
+                lastPhoto = img
+            }
+        }
+    }
+}
+
+// MARK: - Camera Model
+class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+    var session = AVCaptureSession()
+    var output = AVCapturePhotoOutput()
+    var preview: AVCaptureVideoPreviewLayer?
+    private var photoCompletion: ((UIImage?) -&gt; Void)?
+
+    func start() {
+        DispatchQueue.global(qos: .background).async {
+            self.session.beginConfiguration()
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+                  let input = try? AVCaptureDeviceInput(device: device) else { return }
+            if self.session.canAddInput(input) { self.session.addInput(input) }
+            if self.session.canAddOutput(self.output) { self.session.addOutput(self.output) }
+            self.session.commitConfiguration()
+            self.session.startRunning()
+        }
+    }
+
+    func stop() {
+        session.stopRunning()
+    }
+
+    func takePhoto(completion: @escaping (UIImage?) -&gt; Void) {
+        photoCompletion = completion
+        let settings = AVCapturePhotoSettings()
+        output.capturePhoto(with: settings, delegate: self)
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        guard let data = photo.fileDataRepresentation(),
+              let img = UIImage(data: data) else {
+            photoCompletion?(nil)
+            return
+        }
+        photoCompletion?(img)
+    }
+}
+
+// MARK: - Camera Preview
+struct CameraPreview: UIViewRepresentable {
+    @ObservedObject var camera: CameraModel
+
+    func makeUIView(context: Context) -&gt; UIView {
+        let view = UIView(frame: UIScreen.main.bounds)
+        let preview = AVCaptureVideoPreviewLayer(session: camera.session)
+        preview.frame = view.frame
+        preview.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(preview)
+        camera.preview = preview
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+// MARK: - Image Picker (Galeri)
+struct ImagePickerView: UIViewControllerRepresentable {
+    @Binding var image: UIImage?
+    var sourceType: UIImagePickerController.SourceType
+    @Environment(\.dismiss) var dismiss
+
+    func makeUIViewController(context: Context) -&gt; UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = sourceType
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -&gt; Coordinator { Coordinator(self) }
+
+    class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: ImagePickerView
+        init(_ parent: ImagePickerView) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage { parent.image = img }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+    }import SwiftUI
+import AVFoundation
+
+struct CreateView: View {
+    @Environment(\.dismiss) var dismiss
+    @State private var selectedImage: UIImage? = nil
+    @State private var showConfirmation = false
+
+    var body: some View {
+        ZStack {}
+            .fullScreenCover(isPresented: .constant(true)) {
+                CustomCameraView(
+                    selectedImage: $selectedImage,
+                    onDismiss: { dismiss() }
+                )
+            }
+            .fullScreenCover(isPresented: $showConfirmation) {
+                if let img = selectedImage {
+                    PhotoConfirmView(image: img, onCancel: {
+                        showConfirmation = false
+                        selectedImage = nil
+                    })
+                }
+            }
+            .onChange(of: selectedImage) { _, img in
+                if img != nil { showConfirmation = true }
+            }
+    }
+}
+
+struct CustomCameraView: View {
+    @Binding var selectedImage: UIImage?
+    var onDismiss: () -&gt; Void
+    
+    @StateObject private var camera = CameraModel()
+    @State private var showGallery = false
+    @State private var lastPhoto: UIImage? = nil
+
+    var body: some View {
+        ZStack {
+            // Kamera önizleme
+            CameraPreview(camera: camera)
+                .ignoresSafeArea()
+
+            VStack {
+                // Üst: X butonu
+                HStack {
+                    Button {
+                        onDismiss()
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.black.opacity(0.5))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: "xmark")
+                                .foregroundColor(.white)
+                                .font(.system(size: 18, weight: .semibold))
+                        }
+                    }
+                    .padding(.leading, 20)
+                    .padding(.top, 10)
+                    
+                    Spacer()
+                }
+
+                Spacer()
+
+                // Alt: Galeri + Deklanşör
+                HStack(alignment: .center, spacing: 0) {
+                    // Sol: Galeri önizleme
+                    Button {
+                        showGallery = true
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Color.white.opacity(0.2))
+                                .frame(width: 70, height: 70)
+                            if let last = lastPhoto {
+                                Image(uiImage: last)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 70, height: 70)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            } else {
+                                Image(systemName: "photo")
+                                    .foregroundColor(.white)
+                                    .font(.system(size: 28))
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.white.opacity(0.6), lineWidth: 2)
+                        )
+                    }
+                    .padding(.leading, 30)
+
+                    Spacer()
+
+                    // Orta: Deklanşör
+                    Button {
+                        camera.takePhoto { img in
+                            selectedImage = img
+                        }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 80, height: 80)
+                            Circle()
+                                .stroke(Color.white, lineWidth: 4)
+                                .frame(width: 92, height: 92)
+                        }
+                    }
+
+                    Spacer()
+                    
+                    // Sağ: Boş (denge için)
+                    Color.clear.frame(width: 70, height: 70)
+                        .padding(.trailing, 30)
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .onAppear {
+            camera.start()
+            loadLastPhoto()
+        }
+        .onDisappear {
+            camera.stop()
+        }
+        .sheet(isPresented: $showGallery) {
+            ImagePickerView(image: $selectedImage, sourceType: .photoLibrary)
+                .ignoresSafeArea()
+        }
+    }
+    
+    func loadLastPhoto() {
+        let fetchOptions = PHFetchOptions()
+        fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        fetchOptions.fetchLimit = 1
+        let result = PHAsset.fetchAssets(with: .image, options: fetchOptions)
+        if let asset = result.firstObject {
+            let manager = PHImageManager.default()
+            let size = CGSize(width: 200, height: 200)
+            manager.requestImage(for: asset, targetSize: size, contentMode: .aspectFill, options: nil) { img, _ in
+                lastPhoto = img
+            }
+        }
+    }
+}
+
+// MARK: - Camera Model
+class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+    var session = AVCaptureSession()
+    var output = AVCapturePhotoOutput()
+    var preview: AVCaptureVideoPreviewLayer?
+    private var photoCompletion: ((UIImage?) -&gt; Void)?
+
+    func start() {
+        DispatchQueue.global(qos: .background).async {
+            self.session.beginConfiguration()
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+                  let input = try? AVCaptureDeviceInput(device: device) else { return }
+            if self.session.canAddInput(input) { self.session.addInput(input) }
+            if self.session.canAddOutput(self.output) { self.session.addOutput(self.output) }
+            self.session.commitConfiguration()
+            self.session.startRunning()
+        }
+    }
+
+    func stop() {
+        session.stopRunning()
+    }
+
+    func takePhoto(completion: @escaping (UIImage?) -&gt; Void) {
+        photoCompletion = completion
+        let settings = AVCapturePhotoSettings()
+        output.capturePhoto(with: settings, delegate: self)
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        guard let data = photo.fileDataRepresentation(),
+              let img = UIImage(data: data) else {
+            photoCompletion?(nil)
+            return
+        }
+        photoCompletion?(img)
+    }
+}
+
+// MARK: - Camera Preview
+struct CameraPreview: UIViewRepresentable {
+    @ObservedObject var camera: CameraModel
+
+    func makeUIView(context: Context) -&gt; UIView {
+        let view = UIView(frame: UIScreen.main.bounds)
+        let preview = AVCaptureVideoPreviewLayer(session: camera.session)
+        preview.frame = view.frame
+        preview.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(preview)
+        camera.preview = preview
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+// MARK: - Image Picker (Galeri)
+struct ImagePickerView: UIViewControllerRepresentable {
+    @Binding var image: UIImage?
+    var sourceType: UIImagePickerController.SourceType
+    @Environment(\.dismiss) var dismiss
+
+    func makeUIViewController(context: Context) -&gt; UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = sourceType
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -&gt; Coordinator { Coordinator(self) }
+
+    class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: ImagePickerView
+        init(_ parent: ImagePickerView) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage { parent.image = img }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+    }
+</key>
+	<string></string>
+</dict>
+</plist>
